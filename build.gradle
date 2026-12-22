@@ -31,7 +31,7 @@ tasks.register('buildNative', Exec) {
 	outputs.file nativeOut
 	doFirst { nativeOut.get().asFile.parentFile.mkdirs() }
 	def ios = project.hasProperty('ios')
-	def compiler = ios ? ['xcrun', '--sdk', 'iphoneos', 'clang', '-miphoneos-version-min=17.0', '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']
+	def compiler = ios ? ['xcrun', '--sdk', 'iphoneos', 'clang', '-miphoneos-version-min=17.0', '-Wl,-adhoc_codesign', '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']
 		: ['clang', '-mmacosx-version-min=14.0', '-Werror', '-framework', 'AppKit']
 	inputs.property 'ios', ios
 	commandLine compiler + ['-dynamiclib', '-fobjc-arc', '-O2', '-arch', 'arm64', '-install_name', '@rpath/libpuremetal.dylib', '-Wall',
