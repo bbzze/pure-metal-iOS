@@ -90,7 +90,17 @@ public final class MetalNative {
             Files.write(tmp, bytes);
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         }
-        lookup = SymbolLookup.libraryLookup(target, Arena.global());
+        try {
+            lookup = SymbolLookup.libraryLookup(target, Arena.global());
+        } catch (IllegalArgumentException e) {
+            // System.load reports why the library was rejected
+            try {
+                System.load(target.toAbsolutePath().toString());
+            } catch (UnsatisfiedLinkError reason) {
+                throw new IllegalArgumentException(reason.getMessage(), e);
+            }
+            throw e;
+        }
         bind();
     }
 
