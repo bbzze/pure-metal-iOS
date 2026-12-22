@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <errno.h>
-#include <IOSurface/IOSurface.h>
+#include <IOSurface/IOSurfaceRef.h>
 
 typedef struct { uint64_t ticket, stale[2]; } PMPresentLease;
 typedef struct {

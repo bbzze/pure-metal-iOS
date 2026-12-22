@@ -6,7 +6,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <MetalFX/MetalFX.h>
 #import <Foundation/Foundation.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
+#endif
 #import <objc/runtime.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -1093,7 +1096,7 @@ static inline bool m4_reflected_stages(const PMDevice *d) {
 // textures have separate index spaces in the reflection, just as in the argument table. The mask lives on the pipeline state as
 // an associated object: the objects handed to Java are the MTLRenderPipelineStates themselves, so there is nowhere else to keep
 // it, and the association goes away with the pipeline.
-API_AVAILABLE(macos(13.0))
+API_AVAILABLE(macos(13.0), ios(16.0))
 static void pm_pipeline_attach_mask(id<MTLRenderPipelineState> state, MTLRenderPipelineReflection *reflection) {
     if (!state) return;
     PMBindMask mask;
@@ -1157,7 +1160,7 @@ static id<MTLFunction> pm_track_function(id<MTLFunction> fn, id<MTLLibrary> lib,
 
 static id<MTLLibrary> pm_new_library(PMDevice *d, NSString *source, MTLCompileOptions *opts, NSError **error) {
     if (atomic_load(&d->mtl4On) && d->m4Pipelines) {
-        if (@available(macOS 26.0, *)) {
+        if (@available(macOS 26.0, iOS 26.0, *)) {
             MTL4LibraryDescriptor *ld = [MTL4LibraryDescriptor new];
             ld.source = source;
             ld.options = opts;
@@ -1170,7 +1173,7 @@ static id<MTLLibrary> pm_new_library(PMDevice *d, NSString *source, MTLCompileOp
     return [DEV_MTL(d) newLibraryWithSource:source options:opts error:error];
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static MTL4FunctionDescriptor *pm_mtl4_function(id<MTLFunction> fn) {
     NSDictionary *info = fn ? objc_getAssociatedObject(fn, &kFunctionInfoKey) : nil;
     if (!info) return nil;
@@ -1195,7 +1198,7 @@ static MTL4FunctionDescriptor *pm_mtl4_function(id<MTLFunction> fn) {
 // here: the state is the same MTLRenderPipelineState the MTL4 encoders take, and its depth/stencil formats come along.
 static id<MTLRenderPipelineState> pm_new_render_pipeline(PMDevice *d, MTLRenderPipelineDescriptor *p, NSError **error) {
     if (atomic_load(&d->mtl4On) && d->m4Pipelines && p.fragmentFunction) {
-        if (@available(macOS 26.0, *)) {
+        if (@available(macOS 26.0, iOS 26.0, *)) {
             MTL4FunctionDescriptor *vs = pm_mtl4_function(p.vertexFunction), *fs = pm_mtl4_function(p.fragmentFunction);
             if (vs && fs) {
                 MTL4RenderPipelineDescriptor *rd = [MTL4RenderPipelineDescriptor new];
@@ -1251,7 +1254,7 @@ static id<MTLRenderPipelineState> pm_new_render_pipeline(PMDevice *d, MTLRenderP
 
 static id<MTLComputePipelineState> pm_new_compute_pipeline(PMDevice *d, id<MTLLibrary> lib, NSString *name, NSError **error) {
     if (atomic_load(&d->mtl4On) && d->m4Pipelines) {
-        if (@available(macOS 26.0, *)) {
+        if (@available(macOS 26.0, iOS 26.0, *)) {
             MTL4LibraryFunctionDescriptor *f = [MTL4LibraryFunctionDescriptor new];
             f.library = lib;
             f.name = name;
@@ -1273,7 +1276,7 @@ static id<MTLComputePipelineState> pm_new_compute_pipeline(PMDevice *d, id<MTLLi
 }
 
 // The device's MTL4Compiler, created on first use (by the compile path, or by the Metal 4 command model for its MetalFX scalers).
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4Compiler> pm_mtl4_compiler(PMDevice *d, NSString **why) {
     pthread_mutex_lock(&d->compilerLock);
     if (!d->mtl4Compiler) {
@@ -1299,7 +1302,7 @@ PM_EXPORT int pm_metal4_enable(PMDevice *d, int enable, char *reason, int cap) {
             pm_copy_string(@"turned off", reason, cap);
             return 0;
         }
-        if (@available(macOS 26.0, *)) {
+        if (@available(macOS 26.0, iOS 26.0, *)) {
             if (![DEV_MTL(d) supportsFamily:MTLGPUFamilyApple7]) {
                 pm_copy_string(@"this GPU is older than Apple7", reason, cap);
                 return 0;
@@ -1347,7 +1350,7 @@ PM_EXPORT int pm_metal4_enable(PMDevice *d, int enable, char *reason, int cap) {
 static void set_error(PMDevice *d, NSString *msg);
 
 // Only a statement prefix works: clang accepts @available alone in an if condition.
-#define PM_IF_M4(d) if (@available(macOS 26.0, *)) if ((d)->m4)
+#define PM_IF_M4(d) if (@available(macOS 26.0, iOS 26.0, *)) if ((d)->m4)
 
 // 1: a buffer or texture (tracked in the residency set), 2: something else a command can reference (freed late), 0: anything else.
 // The answer is per class, cached in a small table (pointers to classes are aligned, so the low bits hold the answer).
@@ -1371,7 +1374,7 @@ static int pm_kind(id obj) {
 static void m4_retained(id obj) {
     PMDevice *d = g_m4Device;
     if (!d || pm_kind(obj) != 1) return;
-    if (@available(macOS 26.0, *)) {
+    if (@available(macOS 26.0, iOS 26.0, *)) {
         pthread_mutex_lock(&d->m4Lock);
         uintptr_t handles = (uintptr_t)CFDictionaryGetValue(d->m4Tracked, (__bridge const void *)obj);
         CFDictionarySetValue(d->m4Tracked, (__bridge const void *)obj, (const void *)(handles + 1));
@@ -1425,7 +1428,7 @@ static bool m4_released(void *object) {
 // Metal recycles a freed texture's or sampler's resource ID, and a freed buffer's address (checked: create, free, create returns the same
 // value nearly every time). A slot written for the retired object must be written again even when the new value matches, so every cached slot
 // that points at the retired object is dropped. A buffer slot holds address + offset, so a slot inside the buffer's range counts.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_forget_object(PMDevice *d, id object) {
     PMTableCache *cache = &d->m4Cache;
     if ([object conformsToProtocol:@protocol(MTLTexture)]) {
@@ -1454,7 +1457,7 @@ static void m4_forget_object(PMDevice *d, id object) {
 
 // Frees what pm_release parked once the GPU has finished its frame (all of it when `all`), and commits residency changes so the
 // command buffer about to be committed sees every allocation created since. Render thread, before each commit.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_sync(PMDevice *d, bool all) {
     id<MTLResidencySet> set = PM_OBJ(id<MTLResidencySet>, d->m4Residency);
     uint64_t done = all ? UINT64_MAX : atomic_load(&d->m4Done);
@@ -1493,7 +1496,7 @@ static void m4_sync(PMDevice *d, bool all) {
 
 // Waits (bounded) until the frame that last used the slot of the frame being recorded has finished, so its allocator can be reset.
 // With -Dpuremetal.profile the slot also waits for its commit feedback to resolve the pass timestamps out of its counter heap.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_slot_ready(PMDevice *d) {
     int slot = (int)(d->m4Seq % PM_M4_FRAMES);
     // Frames before the pool is full never wait on a previous frame (there is none), but a heap already submitted on this slot may
@@ -1515,7 +1518,7 @@ static bool m4_slot_ready(PMDevice *d) {
 }
 
 // Begins the frame's command buffer (or the early-upload one) on this frame slot's allocator, reset once per frame.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4CommandBuffer> m4_begin_cb(PMDevice *d, bool upload) {
     if (!m4_slot_ready(d)) return nil;
     int slot = (int)(d->m4Seq % PM_M4_FRAMES);
@@ -1582,7 +1585,7 @@ static _Thread_local PMM4LogCtx pm_m4_log;
 
 // MTLStages as letters: V, F, B, D(ispatch), A(ll). All is a mask of every bit, not a bit of its own, so it is decoded apart
 // from the four named stages (and anything left over after them shows as `?`).
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_log_stages(MTLStages stages, char *out, size_t cap) {
     static const struct { MTLStages bit; char letter; } letters[] = {
         { MTLStageVertex, 'V' }, { MTLStageFragment, 'F' }, { MTLStageBlit, 'B' }, { MTLStageDispatch, 'D' },
@@ -1630,7 +1633,7 @@ static bool m4_log_frame(PMDevice *d, uint64_t frame) {
 // Names an encoder as it is created, so the barrier lines that follow it carry an index and a label. `frameCb` selects the frame
 // command buffer's counter (restarted when the recorder moves to the next frame) from the presenter's, which records on another
 // thread into another command buffer and therefore keeps its own attribution state.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_log_encoder(PMDevice *d, id<MTL4CommandEncoder> e, bool frameCb, const char *kind, const char *label) {
     if (!d->m4BarrierLog) return;
     uint64_t frame = atomic_load(&d->m4Seq);
@@ -1655,7 +1658,7 @@ static void m4_log_encoder(PMDevice *d, id<MTL4CommandEncoder> e, bool frameCb, 
 // or root texture (nil when the barrier names no resource), and `full` says whether it is a queue-wide full barrier rather than a
 // tracked one. `after` / `before` are the stages the barrier names in its own terms: the stages that must finish, then the stages
 // held until they have.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_log_barrier(PMDevice *d, id<MTL4CommandEncoder> e, const char *kind, const char *site, const char *role, void *res,
                            MTLStages after, MTLStages before, bool full) {
     if (!d->m4BarrierLog) return;
@@ -1673,7 +1676,7 @@ static void m4_log_barrier(PMDevice *d, id<MTL4CommandEncoder> e, const char *ki
           full ? " (full barrier)" : "");
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_full_barrier(PMDevice *d, id<MTL4CommandEncoder> e, const char *kind, const char *site, const char *role, void *res,
                             MTLStages before) {
     [e barrierAfterQueueStages:MTLStageAll beforeStages:before visibilityOptions:MTL4VisibilityOptionDevice];
@@ -1684,7 +1687,7 @@ static void m4_full_barrier(PMDevice *d, id<MTL4CommandEncoder> e, const char *k
 // Waits for everything before it in the queue and holds everything after it back: MetalFX encodes its own passes into the command
 // buffer, and Metal 4 has nothing else ordering them behind the pass that produced their input. It also starts a tracking epoch:
 // after it, nothing recorded earlier can still be running, so the tracker forgets it.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_fence(PMDevice *d, id<MTL4CommandBuffer> cb) {
     id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
     if (!e) return;
@@ -1713,7 +1716,7 @@ static void m4_fence(PMDevice *d, id<MTL4CommandBuffer> cb) {
     d->m4UploadNeedsFull = true;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static PMM4Use *m4_track_find(PMM4Track *t, void *res) {
     uint32_t i = (uint32_t)((((uint64_t)(uintptr_t)res >> 4) * 0x9E3779B97F4A7C15ull) >> 50) & (PM_M4_TRACK_SLOTS - 1);
     for (uint32_t n = 0; n < PM_M4_TRACK_SLOTS; n++, i = (i + 1) & (PM_M4_TRACK_SLOTS - 1)) {
@@ -1731,7 +1734,7 @@ static PMM4Use *m4_track_find(PMM4Track *t, void *res) {
 
 // The tracker unions stages across encoders. Keep the newest write per producer stage so a recurring blit into
 // a sampled texture cannot force every reader to wait for unrelated fragments from the rest of the queue.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static inline void m4_stamp_write(PMM4Use *u, MTLStages stages, uint64_t frame) {
     u->wframe = frame;
     if (stages & MTLStageFragment) u->fragmentWriteFrame = frame;
@@ -1742,7 +1745,7 @@ static inline void m4_stamp_write(PMM4Use *u, MTLStages stages, uint64_t frame) 
 // m4Done is a finished prefix. Only the render thread stamps accesses, and its current frame cannot be
 // in that prefix. Leave unknown stages (including the legacy vertex attachment mask) until all writes
 // finish. Keep all read stages until the last reader finishes, independently of the writes.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static inline void m4_retire_completed(PMM4Use *u, uint64_t done) {
     if (u->wframe <= done) {
         u->prevW = 0;
@@ -1756,7 +1759,7 @@ static inline void m4_retire_completed(PMM4Use *u, uint64_t done) {
 
 // A fence update covers the whole producer pass. A wait covers all subsequent accesses in
 // this physical consumer encoder at the named stages, even through different texture slots.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_wait_pass(PMDevice *d, id<MTL4CommandEncoder> e, PMM4FencedPass *f, MTLStages wait,
                          const char *role, void *res, bool attachment) {
     if ((attachment || d->m4DedupPassWaits) && d->m4PassEncoder == (__bridge void *)e) {
@@ -1777,7 +1780,7 @@ static void m4_wait_pass(PMDevice *d, id<MTL4CommandEncoder> e, PMM4FencedPass *
 // All frame command buffers commit to the same Metal 4 queue. Validate the entire writer/reader
 // set before issuing any waits. A missing update (including standalone passes), hash collision or
 // recycled allocator slot leaves the original queue barrier intact.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_wait_attachment(PMDevice *d, id<MTL4CommandEncoder> e, PMM4Use *u, const char *role) {
     uint64_t passes = u->attachmentPasses, frame = d->m4Seq;
     if (!passes) return false;
@@ -1799,7 +1802,7 @@ static bool m4_wait_attachment(PMDevice *d, id<MTL4CommandEncoder> e, PMM4Use *u
 // stages of those accesses, only for the stages of this encoder, and only once per encoder, stage and kind of access. When the
 // table is full the encoder gets a full barrier instead (once per stage it has not covered yet) and the next encoder starts a new
 // epoch. `role` only names the resource's part in the pass for -Dpuremetal.m4BarrierLog.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_use_resource(PMDevice *d, id<MTL4CommandEncoder> e, void *res, MTLStages stages,
                             bool read, bool write, const char *role, bool attachment) {
     PMM4Track *t = &d->m4Track;
@@ -1946,7 +1949,7 @@ static void m4_use_resource(PMDevice *d, id<MTL4CommandEncoder> e, void *res, MT
     u->frame = d->m4Seq; // the entry now belongs to this frame's history: m4_prune keeps it until that frame has finished
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static inline void m4_use(PMDevice *d, id<MTL4CommandEncoder> e, void *res, MTLStages stages,
                           bool read, bool write, const char *role) {
     m4_use_resource(d, e, res, stages, read, write, role, false);
@@ -1954,7 +1957,7 @@ static inline void m4_use(PMDevice *d, id<MTL4CommandEncoder> e, void *res, MTLS
 
 // A draw's read of a buffer or root texture, `stages` being the stages whose bindings made it reachable (a vertex attribute buffer
 // is read by the vertex stage only, a sampled texture bound to the fragment stage only by that stage).
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static inline void m4_read(PMDevice *d, id e, void *res, MTLStages stages) {
     if (!m4_reflected_stages(d)) stages = MTLStageVertex | MTLStageFragment;
     if (res && !d->m4FullBarriers) m4_use(d, (id<MTL4CommandEncoder>)e, res, stages, true, false, "bound");
@@ -1963,7 +1966,7 @@ static inline void m4_read(PMDevice *d, id e, void *res, MTLStages stages) {
 // Attachment load and store traffic is the work of the pass's fragments: the vertex stage never reads or writes an attachment, so
 // with pass fences or precise barriers, order just MTLStageFragment. This lets the next pass's vertex work start
 // while the previous pass's fragments drain. With both switches off, keep the original two-stage masks.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_attachment(PMDevice *d, id<MTL4CommandEncoder> e, MTLRenderPassAttachmentDescriptor *a) {
     id<MTLTexture> texture = a.texture;
     MTLStages stages = (d->m4PassFences || d->m4PreciseBarriers) ? MTLStageFragment : (MTLStageVertex | MTLStageFragment);
@@ -1978,7 +1981,7 @@ static void m4_attachment(PMDevice *d, id<MTL4CommandEncoder> e, MTLRenderPassAt
 // -Dpuremetal.m4PreciseBarriers also drops the access history of the survivors' finished frames, keeping the entry itself: a
 // resource a pass wrote once at the fragment stage and reads from vertex shaders every frame (the 16x16 lightmap) stays in the
 // table for its reads, but the write bits of the finished frame that recorded it are gone, so it is not waited for any more.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_prune(PMDevice *d) {
     static PMM4Use *keep; // render thread only
     if (!keep) keep = malloc(PM_M4_TRACK_SLOTS * sizeof(PMM4Use));
@@ -2024,7 +2027,7 @@ static bool m4_fenced_uploads(PMDevice *d) {
 // The upload buffer executes first, even when a frame encoder is open while we record copies.
 // Inspect both history masks without advancing that encoder's serial or borrowing its barrier state.
 // An upload stage wait applies to all subsequent copies, including those for other resources.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_order_upload(PMDevice *d, PMM4Use *u, void *res, bool write) {
     MTLStages need = MTLStageAll;
     if (u && !d->m4UploadNeedsFull) {
@@ -2046,7 +2049,7 @@ static void m4_order_upload(PMDevice *d, PMM4Use *u, void *res, bool write) {
 // Records a copy in the early-upload command buffer, which is committed before the frame's: its copies are earlier work on the
 // queue for every encoder of the frame, whichever order they were recorded in. Recording them here is what makes the frame's reads
 // of an uploaded resource wait for the copy (m4_use) now that the frame no longer starts with a fence.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_early_use(PMDevice *d, void *res, bool write) {
     if (!res || d->m4FullBarriers) return;
     PMM4Track *t = &d->m4Track;
@@ -2078,7 +2081,7 @@ static void m4_early_use(PMDevice *d, void *res, bool write) {
 
 // A pass fence orders readers of its outputs and subsequent attachment overwrites. Without pass fences, precise mode publishes
 // pending fragment writes to every later vertex stage with a queue barrier and records them in pubV.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_publish_fragment_writes(PMDevice *d, id<MTL4CommandEncoder> e, const char *site) {
     PMM4Track *t = &d->m4Track;
     if (d->m4PassFences) {
@@ -2135,7 +2138,7 @@ static void m4_publish_fragment_writes(PMDevice *d, id<MTL4CommandEncoder> e, co
 // -Dpuremetal.m4PreciseBarriers: remembers that the early-upload encoder is the writer of `res`. The tracker already has the copy
 // (m4_blit_deps records it as a blit write), but the copy may be recorded after a frame encoder has started, so the entry cannot be
 // told apart by encoder serial at end_uploads: this bit is what lets the upload publish exactly the writes it made.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_upload_written(PMDevice *d, void *res) {
     if (!d->m4PreciseBarriers || !res) return;
     PMM4Use *u = m4_track_find(&d->m4Track, res);
@@ -2148,7 +2151,7 @@ static void m4_upload_written(PMDevice *d, void *res) {
 // for every uploaded buffer; writers still wait for the earlier readers (prevR) as before. `everyStage`: the queue-wide barrier
 // end_uploads already encoded for an untracked upload covers the blit stage too. Returns the published stages, 0 when this upload
 // wrote nothing tracked.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static uint32_t m4_publish_upload_writes(PMDevice *d, bool everyStage) {
     PMM4Track *t = &d->m4Track;
     if (!d->m4PreciseBarriers) return 0;
@@ -2173,7 +2176,7 @@ static uint32_t m4_publish_upload_writes(PMDevice *d, bool everyStage) {
 // Before the first encoder of the frame's command buffer, and when the tracker cannot follow any more: a fresh epoch. The first
 // encoder of a frame otherwise keeps the tracker's history (m4_prune trims what the GPU has finished), so this frame's encoders
 // barrier only against the resources the frames still in flight touched.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_prepare(PMDevice *d, id<MTL4CommandBuffer> cb) {
     PMM4Track *t = &d->m4Track;
     // Every encoder starts with no fallback barrier of its own, whatever encoder a previous serial number belonged to.
@@ -2201,12 +2204,12 @@ static void m4_prepare(PMDevice *d, id<MTL4CommandBuffer> cb) {
 // -Dpuremetal.profile on Metal 4: GPU timestamps written into the frame slot's MTL4CounterHeap. Every hook below tests this
 // first, so with the option off (or a slot whose heap could not be created) no timestamp is written at all: the default path
 // only reads one int. m4TsOpen/m4TsPass stay -1 then, so a close finds nothing to write.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_ts_ready(PMDevice *d) {
     return d->m4Profile && d->m4TsHeap[(int)(d->m4Seq % PM_M4_FRAMES)] != NULL;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_ts_room(PMDevice *d, int entries, int pairs) {
     if (!m4_ts_ready(d)) return false;
     int slot = (int)(d->m4Seq % PM_M4_FRAMES);
@@ -2219,14 +2222,14 @@ static bool m4_ts_room(PMDevice *d, int entries, int pairs) {
     return true;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4CounterHeap> m4_ts_heap(PMDevice *d) {
     return PM_OBJ(id<MTL4CounterHeap>, d->m4TsHeap[(int)(d->m4Seq % PM_M4_FRAMES)]);
 }
 
 // A compute or blit encoder opens a span: its first timestamp is written into the encoder itself, its second when the next encoder
 // starts (or before the frame is committed), which is the same point on the GPU timeline as this encoder's end.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_ts_span_open(PMDevice *d, id<MTL4ComputeCommandEncoder> e) {
     d->m4TsOpen = -1;
     if (!m4_ts_room(d, 2, 1)) return;
@@ -2240,7 +2243,7 @@ static void m4_ts_span_open(PMDevice *d, id<MTL4ComputeCommandEncoder> e) {
     d->m4TsOpen = first;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_ts_span_close(PMDevice *d, id<MTL4CommandBuffer> cb) {
     int first = d->m4TsOpen;
     d->m4TsOpen = -1;
@@ -2296,7 +2299,7 @@ static void shader_bench_passes(PMDevice *d, const uint64_t *totals, const bool 
 // it ends, so merged passes can never lose their coverage. The samples are attributed to the encoder, i.e. the first pass's label
 // (the pass the trace reports, whose merged counter says how many logical passes it carries) and the encoder's bin. A pair
 // reopened at every logical pass end would charge only the first pass of a merged encoder.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_ts_render_open(PMDevice *d, id<MTL4RenderCommandEncoder> e, int passKey) {
     d->m4TsPass = -1;
     if (!m4_ts_room(d, 3, 2)) {
@@ -2340,7 +2343,7 @@ static void m4_ts_render_open(PMDevice *d, id<MTL4RenderCommandEncoder> e, int p
 
 // Writes the encoder's last two timestamps. Must run before the encoder is ended; end_parked_actions, clear encoders when pass
 // timing is active, and the two upscale encoders are the only places a render encoder ends.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_ts_render_close(PMDevice *d, id<MTL4RenderCommandEncoder> e) {
     int first = d->m4TsPass;
     d->m4TsPass = -1;
@@ -2351,7 +2354,7 @@ static void m4_ts_render_close(PMDevice *d, id<MTL4RenderCommandEncoder> e) {
 }
 
 // Resolves one finished frame's heap into the profile bins and per-pass totals (when pass timing is active) and frees its slot.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_ts_finish(PMDevice *d, uint64_t frame) {
     int slot = (int)(frame % PM_M4_FRAMES);
     id<MTL4CounterHeap> heap = PM_OBJ(id<MTL4CounterHeap>, d->m4TsHeap[slot]);
@@ -2449,7 +2452,7 @@ static void m4_ts_finish(PMDevice *d, uint64_t frame) {
 // the encoder touches, see m4_use); otherwise the encoder waits for everything before it in the queue. `stamp`: the encoder belongs
 // to the render thread's frame command buffer and takes part in pass timing; the presenter's encoders pass false, so a second
 // thread never touches the frame's timestamp state.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4ComputeCommandEncoder> m4_compute_encoder(PMDevice *d, id<MTL4CommandBuffer> cb, bool tracked, bool stamp,
                                                         const char *label) {
     if (stamp) m4_ts_span_close(d, cb);
@@ -2467,7 +2470,7 @@ static id<MTL4ComputeCommandEncoder> m4_compute_encoder(PMDevice *d, id<MTL4Comm
 // Starts a tracked encoder that does not begin the frame (the early-upload buffer): its own fallback barriers and stage dedup, and a
 // new serial so the accesses of the encoders recorded before it (a frame still in flight included) count as previous work it must
 // barrier against. The frame-boundary work (prune, fence) stays with m4_prepare, which owns the frame's first encoder.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_prepare_encoder(PMDevice *d) {
     d->m4Track.fullStages = 0;
     d->m4Track.serial++;
@@ -2478,7 +2481,7 @@ static void m4_prepare_encoder(PMDevice *d) {
 static bool m4_uploads_tracked(PMDevice *d) { return m4_fenced_uploads(d) || d->m4TrackedUploads || d->m4PreciseBarriers; }
 
 // Fenced uploads keep their own ordering state so an interleaved copy cannot change the active frame encoder's serial.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4ComputeCommandEncoder> m4_upload_encoder(PMDevice *d, id<MTL4CommandBuffer> cb, bool tracked) {
     tracked = tracked && !d->m4FullBarriers;
     id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
@@ -2499,7 +2502,7 @@ static id<MTL4ComputeCommandEncoder> m4_upload_encoder(PMDevice *d, id<MTL4Comma
 // `stamp`: the encoder is a render pass of the render thread's frame command buffer, so it opens a timestamp span that
 // m4_ts_render_close closes when the encoder ends. The presenter's encoder passes false (other thread, other command buffer).
 // `label` only names the encoder in the -Dpuremetal.m4BarrierLog dump; callers still set the Metal label they want.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTLRenderCommandEncoder> m4_render_encoder(PMDevice *d, id<MTL4CommandBuffer> cb, MTL4RenderPassDescriptor *rp, void *table,
                                                      bool tracked, bool stamp, const char *label, int passKey) {
     // A compute/blit span still open ends here, at the render encoder that follows it.
@@ -2549,7 +2552,7 @@ static id<MTLRenderCommandEncoder> new_render_encoder_kind(PMDevice *d, id<MTLCo
                                                            const char *label, int passKey) {
     id<MTLRenderCommandEncoder> e = nil;
     if (d->m4) {
-        if (@available(macOS 26.0, *)) {
+        if (@available(macOS 26.0, iOS 26.0, *)) {
             e = m4_render_encoder(d, (id<MTL4CommandBuffer>)cb, (MTL4RenderPassDescriptor *)rp, d->m4Table, true, kind == 0 || passKey >= 0, label, passKey);
         }
     } else {
@@ -2565,7 +2568,7 @@ static id<MTLRenderCommandEncoder> new_render_encoder(PMDevice *d, id<MTLCommand
 }
 
 // Copies `length` bytes into this frame's inline-constant chunks (Metal 4 has no setBytes) and returns their GPU address.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static MTLGPUAddress m4_inline(PMDevice *d, const void *data, NSUInteger length, const void **snapshot) {
     // A value larger than one chunk would overflow the chunk after rolling to a new one, so reject it up front.
     if (length > PM_M4_CHUNK_BYTES) { set_error(d, @"inline constant is larger than an inline constant buffer"); return 0; }
@@ -2602,7 +2605,7 @@ static MTLGPUAddress m4_inline(PMDevice *d, const void *data, NSUInteger length,
 }
 
 // Writes of the render table (d->m4Table), skipped when the slot already holds the value. Counted when they reach Metal.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_table_address(PMDevice *d, NSUInteger index, uint64_t address) {
     PMTableCache *c = &d->m4Cache;
     uint32_t bit = 1u << index;
@@ -2613,7 +2616,7 @@ static void m4_table_address(PMDevice *d, NSUInteger index, uint64_t address) {
     PM_ENC_COUNT(PM_ENC_BUFFER_BINDS, 1);
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_table_texture(PMDevice *d, NSUInteger index, id<MTLTexture> t) {
     PMTableCache *c = &d->m4Cache;
     uint32_t bit = 1u << index;
@@ -2625,7 +2628,7 @@ static void m4_table_texture(PMDevice *d, NSUInteger index, id<MTLTexture> t) {
     PM_ENC_COUNT(PM_ENC_TEXTURE_BINDS, 1);
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_table_sampler(PMDevice *d, NSUInteger index, id<MTLSamplerState> s) {
     PMTableCache *c = &d->m4Cache;
     uint32_t bit = 1u << index;
@@ -2637,13 +2640,13 @@ static void m4_table_sampler(PMDevice *d, NSUInteger index, id<MTLSamplerState> 
     PM_ENC_COUNT(PM_ENC_TEXTURE_BINDS, 1);
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_set_buffer(PMDevice *d, NSUInteger index, id<MTLBuffer> buffer, uint64_t offset) {
     m4_table_address(d, index, buffer ? buffer.gpuAddress + offset : 0);
 }
 
 // Binds inline bytes at a buffer slot through the frame's constant chunks.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_set_bytes(PMDevice *d, NSUInteger index, const void *data, NSUInteger length) {
     m4_table_address(d, index, m4_inline(d, data, length, NULL));
 }
@@ -2651,7 +2654,7 @@ static void m4_set_bytes(PMDevice *d, NSUInteger index, const void *data, NSUInt
 // Before a copy in a blit encoder: a barrier if it reads something an earlier copy in the encoder wrote, or writes something it used;
 // for the frame's command buffer (`tracked`) also the barrier against earlier encoders, see m4_use. src / dst are buffers or
 // texture keys (tex_key; either may be NULL).
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_blit_deps(PMDevice *d, PMBlitHazard *h, id<MTL4ComputeCommandEncoder> e, void *src, void *dst, bool tracked) {
     if (tracked && !d->m4FullBarriers) {
         if (src) m4_use(d, e, src, MTLStageBlit, true, false, "copy source");
@@ -2676,7 +2679,7 @@ static void m4_blit_deps(PMDevice *d, PMBlitHazard *h, id<MTL4ComputeCommandEnco
 // Commits one or two command buffers on the frame queue, in that order: the GPU starts them in that order, so an earlier buffer's copies
 // are earlier work on the queue for every encoder of the later one. finished(start, end, failure) runs when the GPU is done with all of
 // them (failure is the error text). One commit is one unit of completion: the feedback comes after the last buffer in it.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_commit_buffers(PMDevice *d, id<MTL4CommandBuffer> first, id<MTL4CommandBuffer> second,
                               void (^finished)(CFTimeInterval, CFTimeInterval, NSString *)) {
     [first endCommandBuffer];
@@ -2694,7 +2697,7 @@ static void m4_commit_buffers(PMDevice *d, id<MTL4CommandBuffer> first, id<MTL4C
     [PM_OBJ(id<MTL4CommandQueue>, d->m4Queue) commit:list count:second ? 2 : 1 options:options];
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_commit(PMDevice *d, id<MTL4CommandBuffer> cb, void (^finished)(CFTimeInterval, CFTimeInterval, NSString *)) {
     m4_commit_buffers(d, cb, nil, finished);
 }
@@ -2750,7 +2753,7 @@ static void query_batch_release(PMQueryBatch *batch);
 // Signals the frame on the completion timeline: the queue runs the signal after the frame's command buffer, so the listener below
 // learns about completion from the GPU itself instead of from the commit feedback. `index` is the submit Java waits on and advances
 // with the frame number, so the difference between the two is fixed and the timeline can carry both.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_signal_frame(PMDevice *d, uint64_t frame, uint64_t index, PMQueryBatch *eventQueries) {
     id<MTLSharedEvent> event = PM_OBJ(id<MTLSharedEvent>, d->m4FrameEvent);
     if (!event || !d->m4EventCompletion) {
@@ -2789,7 +2792,7 @@ static void m4_signal_frame(PMDevice *d, uint64_t frame, uint64_t index, PMQuery
 }
 
 // Event signals are queue operations here, not commands inside the buffer: they run after the frame's buffer is committed.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_flush_signals(PMDevice *d) {
     for (int i = 0; i < d->m4SignalCount; i++) {
         [PM_OBJ(id<MTL4CommandQueue>, d->m4Queue) signalEvent:PM_OBJ(id<MTLEvent>, d->m4Signals[i].event) value:d->m4Signals[i].value];
@@ -2797,7 +2800,7 @@ static void m4_flush_signals(PMDevice *d) {
     d->m4SignalCount = 0;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static id<MTL4ArgumentTable> m4_new_table(id<MTLDevice> device, NSString *label, NSString **why) {
     MTL4ArgumentTableDescriptor *td = [MTL4ArgumentTableDescriptor new];
     td.maxBufferBindCount = PM_BUFFER_BINDINGS;
@@ -2813,7 +2816,7 @@ static id<MTL4ArgumentTable> m4_new_table(id<MTLDevice> device, NSString *label,
 
 // Creates the Metal 4 queues, allocators, residency set and tables. Nothing is stored in the device unless all of it exists, so a
 // failure leaves the device on Metal 3 for the session; `why` says what failed.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_setup(PMDevice *d, id<MTLDevice> device, NSString **why) {
     if (![device supportsFamily:MTLGPUFamilyApple7]) { *why = @"this GPU is older than Apple7"; return false; }
     NSError *error = nil;
@@ -2918,7 +2921,7 @@ PM_EXPORT int pm_metal4_encoding(PMDevice *d, char *reason, int cap) {
 }
 
 // Frees what m4_setup created, after the GPU has drained.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_teardown(PMDevice *d) {
     m4_sync(d, true);
     g_m4Device = NULL;
@@ -2962,7 +2965,7 @@ PM_EXPORT int pm_profile_enable(PMDevice *d) {
             // Metal 4: per-pass timestamps come from a counter heap per frame slot (see m4_ts_*). Clears and MetalFX's own
             // passes are not bracketed, so the bins carry render passes plus compute/blit encoders only.
             if (d->m4Profile) return 1;
-            if (@available(macOS 26.0, *)) {
+            if (@available(macOS 26.0, iOS 26.0, *)) {
                 for (int i = 0; i < PM_M4_FRAMES; i++) {
                     MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new];
                     hd.type = MTL4CounterHeapTypeTimestamp;
@@ -3616,7 +3619,7 @@ PM_EXPORT PMDevice *pm_device_create(int debugLabels, int metal4) {
         memset(d->m4DoneMark, 0, sizeof(d->m4DoneMark));
         if (metal4) {
             NSString *why = @"needs macOS 26 or newer";
-            if (@available(macOS 26.0, *)) {
+            if (@available(macOS 26.0, iOS 26.0, *)) {
                 why = nil;
                 m4_setup(d, device, &why);
             }
@@ -4246,7 +4249,7 @@ PM_EXPORT uint64_t pm_sample_gpu_timestamp_ns(PMDevice *d) {
     }
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static bool m4_q_ensure_heaps(PMDevice *d) {
     if (d->m4QHeap[0]) return true;
     if (d->m4QInitFailed) return false;
@@ -4267,7 +4270,7 @@ static bool m4_q_ensure_heaps(PMDevice *d) {
     return true;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static NSData *m4_q_resolve(PMDevice *d, int slot, int used) {
     if (slot < 0 || used <= 0 || !d->m4QHeap[slot]) return nil;
     NSData *data = [PM_OBJ(id<MTL4CounterHeap>, d->m4QHeap[slot]) resolveCounterRange:NSMakeRange(0, (NSUInteger)used)];
@@ -4275,7 +4278,7 @@ static NSData *m4_q_resolve(PMDevice *d, int slot, int used) {
     return data;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static uint64_t m4_q_entry_ns(PMDevice *d, NSData *data, int idx) {
     if (!data || idx < 0) return 0;
     const MTL4TimestampHeapEntry *entries = data.bytes;
@@ -4283,7 +4286,7 @@ static uint64_t m4_q_entry_ns(PMDevice *d, NSData *data, int idx) {
     return ticks ? m4_ticks_ns(d, ticks) : 0;
 }
 
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_q_invalidate_and_free_slot(PMDevice *d, int slot, int used) {
     if (slot < 0) return;
     if (used > 0 && d->m4QHeap[slot]) {
@@ -5056,7 +5059,7 @@ PM_EXPORT void *pm_library_create(PMDevice *d, const char *source, char *err, in
         // driver) but keeps NaN and infinity behaviour. Safe is strict IEEE and noticeably slower on Apple GPUs.
         // Older macOS: the only switch is the legacy fastMathEnabled, which also lets the compiler assume no NaN or
         // infinity, so Pure Metal does not turn relaxed math on by default there (see FastTerrainMath).
-        if (@available(macOS 15.0, *)) {
+        if (@available(macOS 15.0, iOS 18.0, *)) {
             opts.mathMode = safeMath ? MTLMathModeSafe : MTLMathModeRelaxed;
         } else {
 #pragma clang diagnostic push
@@ -5607,7 +5610,7 @@ PM_EXPORT void pm_clear_stencil(PMDevice *d, void *texture, int stencil) {
 // Resource binding for every draw. Metal 3 sets the encoder's slots per stage (PM_STAGE_* mask); Metal 4 writes the argument table,
 // which both stages read, so the mask is ignored there. The table is read when a draw is encoded, like encoder state.
 // The Metal 4 stages a PM_STAGE_* mask makes a resource reachable to; callers that cannot name a single stage pass both.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static MTLStages pm_m4_stages(int stages) {
     MTLStages m = 0;
     if (stages & PM_STAGE_VERTEX) m |= MTLStageVertex;
@@ -6260,7 +6263,7 @@ static int m4_bind_stages(PMDevice *d, int kind, NSUInteger index) {
 }
 
 // The binding lines of the -Dpuremetal.m4BarrierLog dump: what the resource was bound as and the stages its barrier is for.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_log_bind(PMDevice *d, const char *kind, NSUInteger index, void *res, int stages) {
     if (!d->m4BarrierLog) return;
     uint64_t frame = atomic_load(&d->m4Seq);
@@ -6467,7 +6470,7 @@ PM_EXPORT void pm_pass_bind(PMDevice *d, int count, const int *kinds, const int 
 // a slot whose bind was skipped because the same resource was already there while the pipeline changed (its old registration may
 // not cover a stage the new pipeline reads). m4_use only emits barriers for stages the encoder has not waited for yet, so the
 // extra registration costs a lookup and never a duplicate barrier; it runs once per pipeline change, at the next draw.
-API_AVAILABLE(macos(26.0))
+API_AVAILABLE(macos(26.0), ios(26.0))
 static void m4_resolve_bindings(PMDevice *d) {
     if (!d->m4 || !m4_reflected_stages(d) || !d->render || !d->bindings.stageMaskStale) return;
     PMBindingState *b = &d->bindings;
@@ -7826,17 +7829,17 @@ static const char *pf_name(MTLPixelFormat f) {
 
 static bool temporal_reactive_supported(void) {
 #if defined(__MAC_14_4)
-    if (@available(macOS 14.4, *)) return true;
+    if (@available(macOS 14.4, iOS 17.4, *)) return true;
 #endif
     return false;
 }
 
 static MTLTextureUsage temporal_reactive_usage(id<MTLFXTemporalScalerBase> scaler) {
 #if defined(__MAC_27_0)
-    if (@available(macOS 27.0, *)) return scaler.reactiveMaskTextureUsage;
+    if (@available(macOS 27.0, iOS 27.0, *)) return scaler.reactiveMaskTextureUsage;
 #endif
 #if defined(__MAC_14_4)
-    if (@available(macOS 14.4, *)) {
+    if (@available(macOS 14.4, iOS 17.4, *)) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         return scaler.reactiveTextureUsage;
@@ -7848,7 +7851,7 @@ static MTLTextureUsage temporal_reactive_usage(id<MTLFXTemporalScalerBase> scale
 
 static void set_desc_reactive(MTLFXTemporalScalerDescriptor *desc, BOOL enable) {
 #if defined(__MAC_14_4)
-    if (@available(macOS 14.4, *)) {
+    if (@available(macOS 14.4, iOS 17.4, *)) {
         desc.reactiveMaskTextureEnabled = enable;
         if (enable) desc.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
     }
@@ -7857,7 +7860,7 @@ static void set_desc_reactive(MTLFXTemporalScalerDescriptor *desc, BOOL enable) 
 
 static void set_scaler_reactive(id<MTLFXTemporalScalerBase> scaler, id<MTLTexture> tex) {
 #if defined(__MAC_14_4)
-    if (@available(macOS 14.4, *)) {
+    if (@available(macOS 14.4, iOS 17.4, *)) {
         scaler.reactiveMaskTexture = tex;
     }
 #endif
@@ -18440,7 +18443,7 @@ static NSString *const SHADERS_RESOLVE_SHADER =
 static MTLCompileOptions *shaders_safe_options(void) {
     MTLCompileOptions *opts = [MTLCompileOptions new];
     opts.languageVersion = MTLLanguageVersion3_0;
-    if (@available(macOS 15.0, *)) {
+    if (@available(macOS 15.0, iOS 18.0, *)) {
         opts.mathMode = MTLMathModeSafe;
     } else {
 #pragma clang diagnostic push
@@ -18454,7 +18457,7 @@ static MTLCompileOptions *shaders_safe_options(void) {
 static MTLCompileOptions *shaders_sun_options(void) {
     MTLCompileOptions *opts = shaders_safe_options();
     if (!getenv("PM_SUN_SAFE")) {
-        if (@available(macOS 15.0, *)) opts.mathMode = MTLMathModeFast;
+        if (@available(macOS 15.0, iOS 18.0, *)) opts.mathMode = MTLMathModeFast;
     }
     return opts;
 }
@@ -19299,7 +19302,9 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
 @end
 
 @implementation PMHdrWatcher {
+#if TARGET_OS_OSX
     __weak NSView *_view;
+#endif
     NSMutableArray *_observers;
     dispatch_source_t _timer;
     CGColorSpaceRef _lastSpace;       // main thread only
@@ -19321,6 +19326,7 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
     atomic_init(&maxHeadroomBits, oneBits);
     atomic_init(&screenNoHdr, 0);
     atomic_init(&_stopped, 0);
+#if TARGET_OS_OSX
     id delegate = layer.delegate;
     _view = [delegate isKindOfClass:[NSView class]] ? (NSView *)delegate : nil;
     __weak PMHdrWatcher *weakSelf = self;
@@ -19337,6 +19343,10 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
     dispatch_resume(_timer);
     if ([NSThread isMainThread]) [self refresh];
     else dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refresh]; });
+#else
+    // HDR is left off on iOS
+    atomic_store(&screenNoHdr, 1);
+#endif
     return self;
 }
 
@@ -19355,6 +19365,7 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
 
 // Main thread.
 - (void)refresh {
+#if TARGET_OS_OSX
     if (atomic_load(&_stopped)) return;
     @autoreleasepool {
         NSScreen *screen = _view.window.screen ?: NSScreen.mainScreen;
@@ -19398,6 +19409,7 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
         }
         if (space) CGColorSpaceRelease(space);
     }
+#endif
 }
 
 // Main thread: observer removal and timer cancel/clear run here, serialized with setPollFast.
@@ -19548,7 +19560,9 @@ static void apply_layer_config(PMSurface *s, float slotBoost) {
         bool timing = atomic_load_explicit(&g_traceOn, memory_order_relaxed);
         uint64_t start = timing ? pm_now_ns() : 0;
         if (width > 0 && height > 0) l.drawableSize = CGSizeMake(width, height);
+#if TARGET_OS_OSX
         l.displaySyncEnabled = displaySync ? YES : NO;
+#endif
         if (timing) pm_atomic_max(&s->device->layerConfigureMaxNs, pm_now_ns() - start);
     }
     if (hdrPending) {
@@ -19578,7 +19592,7 @@ static void apply_layer_config(PMSurface *s, float slotBoost) {
                     s->defaultSdrSpace = NULL;
                     pm_tag_layer(l, displayP3, false, NULL);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-                    if (@available(macOS 26.0, *)) {
+                    if (@available(macOS 26.0, iOS 26.0, *)) {
                         l.preferredDynamicRange = CADynamicRangeStandard;
                         l.contentsHeadroom = 0.0;
                     }
@@ -19603,7 +19617,7 @@ static void apply_layer_config(PMSurface *s, float slotBoost) {
             l.wantsExtendedDynamicRangeContent = NO;
             colorChanged = true;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-            if (@available(macOS 26.0, *)) {
+            if (@available(macOS 26.0, iOS 26.0, *)) {
                 l.preferredDynamicRange = CADynamicRangeStandard;
                 l.contentsHeadroom = 0.0;
             }
@@ -19634,7 +19648,7 @@ static void apply_layer_config(PMSurface *s, float slotBoost) {
                 float want = space ? targetHeadroom : 0.0f;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
                 // macOS 26+: preferredDynamicRange requires contentsHeadroom > 1.0 on CAMetalLayer to actually activate EDR.
-                if (@available(macOS 26.0, *)) {
+                if (@available(macOS 26.0, iOS 26.0, *)) {
                     l.preferredDynamicRange = want > 1.0f ? CADynamicRangeHigh : CADynamicRangeStandard;
                     l.contentsHeadroom = (CGFloat)want;
                 }
@@ -19647,7 +19661,7 @@ static void apply_layer_config(PMSurface *s, float slotBoost) {
         }
         if (!updatedHeadroom && atomic_load_explicit(&s->hdrLinear, memory_order_relaxed) && targetHeadroom != s->appliedHeadroom) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-            if (@available(macOS 26.0, *)) {
+            if (@available(macOS 26.0, iOS 26.0, *)) {
                 PM_BEGIN_TX();
                 l.preferredDynamicRange = targetHeadroom > 1.0f ? CADynamicRangeHigh : CADynamicRangeStandard;
                 l.contentsHeadroom = (CGFloat)targetHeadroom;

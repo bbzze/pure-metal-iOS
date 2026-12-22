@@ -30,11 +30,14 @@ tasks.register('buildNative', Exec) {
 	inputs.dir nativeSrc
 	outputs.file nativeOut
 	doFirst { nativeOut.get().asFile.parentFile.mkdirs() }
-	commandLine 'clang', '-dynamiclib', '-fobjc-arc', '-O2', '-arch', 'arm64', '-install_name', '@rpath/libpuremetal.dylib',
-		'-mmacosx-version-min=14.0', '-Wall', '-Werror',
-		'-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'AppKit', '-framework', 'IOSurface',
+	def ios = project.hasProperty('ios')
+	def compiler = ios ? ['xcrun', '--sdk', 'iphoneos', 'clang', '-miphoneos-version-min=17.0', '-framework', 'CoreGraphics', '-framework', 'CoreFoundation']
+		: ['clang', '-mmacosx-version-min=14.0', '-Werror', '-framework', 'AppKit']
+	inputs.property 'ios', ios
+	commandLine compiler + ['-dynamiclib', '-fobjc-arc', '-O2', '-arch', 'arm64', '-install_name', '@rpath/libpuremetal.dylib', '-Wall',
+		'-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'IOSurface',
 		'-o', nativeOut.get().asFile.absolutePath,
-		"${nativeSrc}/puremetal.m"
+		"${nativeSrc}/puremetal.m"]
 }
 
 processResources {
