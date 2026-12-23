@@ -9,6 +9,8 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
+#else
+#import <UIKit/UIKit.h>
 #endif
 #import <objc/runtime.h>
 #include <pthread.h>
@@ -20128,6 +20130,8 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
 @implementation PMHdrWatcher {
 #if TARGET_OS_OSX
     __weak NSView *_view;
+#else
+    __weak UIView *_view;
 #endif
     NSMutableArray *_observers;
     dispatch_source_t _timer;
@@ -20153,24 +20157,26 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
 #if TARGET_OS_OSX
     id delegate = layer.delegate;
     _view = [delegate isKindOfClass:[NSView class]] ? (NSView *)delegate : nil;
+#else
+    id delegate = layer.delegate;
+    _view = [delegate isKindOfClass:[UIView class]] ? (UIView *)delegate : nil;
+#endif
     __weak PMHdrWatcher *weakSelf = self;
     _observers = [NSMutableArray array];
+#if TARGET_OS_OSX
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[ NSWindowDidChangeScreenNotification, NSWindowDidChangeScreenProfileNotification,
                                        NSApplicationDidChangeScreenParametersNotification ]) {
         [_observers addObject:[center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                                               usingBlock:^(NSNotification *note) { [weakSelf noteChange]; [weakSelf refresh]; }]];
     }
+#endif
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
     dispatch_source_set_event_handler(_timer, ^{ [weakSelf refresh]; });
     dispatch_resume(_timer);
     if ([NSThread isMainThread]) [self refresh];
     else dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refresh]; });
-#else
-    // HDR is left off on iOS
-    atomic_store(&screenNoHdr, 1);
-#endif
     return self;
 }
 
@@ -20189,9 +20195,9 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
 
 // Main thread.
 - (void)refresh {
-#if TARGET_OS_OSX
     if (atomic_load(&_stopped)) return;
     @autoreleasepool {
+#if TARGET_OS_OSX
         NSScreen *screen = _view.window.screen ?: NSScreen.mainScreen;
         CGFloat edr = screen ? screen.maximumExtendedDynamicRangeColorComponentValue : 1.0;
         CGColorSpaceRef base = screen.colorSpace.CGColorSpace;
@@ -20200,6 +20206,13 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
         // but using it there would only change the picture. No extended linear space either: HDR stays off (passthrough present).
         bool noHdr = !(potentialEdr > 1.0);
         CGColorSpaceRef space = (base && !noHdr) ? CGColorSpaceCreateExtendedLinearized(base) : NULL;
+#else
+        UIScreen *screen = _view.window.screen ?: UIScreen.mainScreen;
+        CGFloat edr = screen.currentEDRHeadroom;
+        CGFloat potentialEdr = screen.potentialEDRHeadroom;
+        bool noHdr = !(potentialEdr > 1.0);
+        CGColorSpaceRef space = noHdr ? NULL : CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+#endif
         atomic_store_explicit(&screenNoHdr, noHdr ? 1 : 0, memory_order_relaxed);
         float headroom = (space && edr >= 1.0) ? (float)edr : 1.0f;
         float maxHeadroom = potentialEdr >= 1.0 ? (float)potentialEdr : 1.0f;
@@ -20233,7 +20246,6 @@ static void present_bind_hdr(PMSurface *s, int slot, id<MTLRenderCommandEncoder>
         }
         if (space) CGColorSpaceRelease(space);
     }
-#endif
 }
 
 // Main thread: observer removal and timer cancel/clear run here, serialized with setPollFast.
