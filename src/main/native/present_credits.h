@@ -5,24 +5,33 @@
 #include <time.h>
 #include <errno.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <TargetConditionals.h>
 
-typedef struct { uint64_t ticket, stale[2]; } PMPresentLease;
+// iPadOS always syncs to the screen, so it needs one more frame queued than macOS
+#if TARGET_OS_OSX
+#define PM_CREDITS 2
+#else
+#define PM_CREDITS 3
+#endif
+
+typedef struct { uint64_t ticket, stale[PM_CREDITS]; } PMPresentLease;
 typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t available;
-    uint64_t held[2], next;
-    uint64_t paceNs[2];
-    uint64_t imageTicket[2];
-    IOSurfaceRef image[2];
+    uint64_t held[PM_CREDITS], next;
+    uint64_t paceNs[PM_CREDITS];
+    uint64_t imageTicket[PM_CREDITS];
+    IOSurfaceRef image[PM_CREDITS];
 } PMPresentCredits;
 
 static inline void pm_credits_init(PMPresentCredits *c) {
     pthread_mutex_init(&c->lock, NULL);
     pthread_cond_init(&c->available, NULL);
-    c->held[0] = c->held[1] = c->next = 0;
-    c->paceNs[0] = c->paceNs[1] = 0;
-    c->imageTicket[0] = c->imageTicket[1] = 0;
-    c->image[0] = c->image[1] = NULL;
+    c->next = 0;
+    for (int i = 0; i < PM_CREDITS; i++) c->held[i] = 0;
+    for (int i = 0; i < PM_CREDITS; i++) c->paceNs[i] = 0;
+    for (int i = 0; i < PM_CREDITS; i++) c->imageTicket[i] = 0;
+    for (int i = 0; i < PM_CREDITS; i++) c->image[i] = NULL;
 }
 
 // The layer has returned this image for another use. Retain the earlier image while its lease is
@@ -32,7 +41,7 @@ static inline int pm_credits_bind_image(PMPresentCredits *c, PMPresentLease leas
     pthread_mutex_lock(&c->lock);
     int recovered = 0;
     IOSurfaceID id = IOSurfaceGetID(image);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (c->image[i] && c->imageTicket[i] == c->held[i] && c->held[i] &&
             c->held[i] != lease.ticket && IOSurfaceGetID(c->image[i]) == id) {
             c->held[i] = 0;
@@ -42,7 +51,7 @@ static inline int pm_credits_bind_image(PMPresentCredits *c, PMPresentLease leas
             recovered++;
         }
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (lease.ticket && c->held[i] == lease.ticket) {
             if (c->image[i]) CFRelease(c->image[i]);
             c->image[i] = (IOSurfaceRef)CFRetain(image);
@@ -64,11 +73,14 @@ static inline PMPresentLease pm_credits_acquire(PMPresentCredits *c, long timeou
         if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
     }
     pthread_mutex_lock(&c->lock);
-    while (timeoutNs && c->held[0] && c->held[1]) {
+    while (timeoutNs) {
+        int used = 0;
+        for (int i = 0; i < PM_CREDITS; i++) used += c->held[i] != 0;
+        if (used < PM_CREDITS) break;
         int rc = pthread_cond_timedwait(&c->available, &c->lock, &deadline);
         if (rc != 0) break;
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (!c->held[i]) {
             if (++c->next == 0) ++c->next;
             result.ticket = c->held[i] = c->next;
@@ -76,7 +88,7 @@ static inline PMPresentLease pm_credits_acquire(PMPresentCredits *c, long timeou
             break;
         }
     }
-    if (!result.ticket) { result.stale[0] = c->held[0]; result.stale[1] = c->held[1]; }
+    if (!result.ticket) { for (int i = 0; i < PM_CREDITS; i++) result.stale[i] = c->held[i]; }
     pthread_mutex_unlock(&c->lock);
     return result;
 }
@@ -85,7 +97,7 @@ static inline PMPresentLease pm_credits_acquire(PMPresentCredits *c, long timeou
 static inline void pm_credits_set_pace(PMPresentCredits *c, PMPresentLease lease, uint64_t paceNs) {
     if (!lease.ticket) return;
     pthread_mutex_lock(&c->lock);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (c->held[i] == lease.ticket) c->paceNs[i] = paceNs;
     }
     pthread_mutex_unlock(&c->lock);
@@ -94,7 +106,7 @@ static inline void pm_credits_set_pace(PMPresentCredits *c, PMPresentLease lease
 static inline uint64_t pm_credits_max_pace(PMPresentCredits *c) {
     pthread_mutex_lock(&c->lock);
     uint64_t maxPace = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (c->held[i] && c->paceNs[i] > maxPace) maxPace = c->paceNs[i];
     }
     pthread_mutex_unlock(&c->lock);
@@ -106,7 +118,7 @@ static inline uint64_t pm_credits_max_pace(PMPresentCredits *c) {
 static inline void pm_credits_finish(PMPresentCredits *c, PMPresentLease lease, int shown) {
     pthread_mutex_lock(&c->lock);
     int released = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < PM_CREDITS; i++) {
         if (c->held[i] && (lease.ticket == c->held[i] ||
                 (!lease.ticket && shown && lease.stale[i] == c->held[i]))) {
             c->held[i] = 0;
@@ -121,7 +133,7 @@ static inline void pm_credits_finish(PMPresentCredits *c, PMPresentLease lease, 
 }
 
 static inline void pm_credits_destroy(PMPresentCredits *c) {
-    for (int i = 0; i < 2; i++) if (c->image[i]) CFRelease(c->image[i]);
+    for (int i = 0; i < PM_CREDITS; i++) if (c->image[i]) CFRelease(c->image[i]);
     pthread_cond_destroy(&c->available);
     pthread_mutex_destroy(&c->lock);
 }
